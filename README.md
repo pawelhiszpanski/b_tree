@@ -1,12 +1,12 @@
 # B-Tree
 
-Dyskowe B-drzewo w C++ z wyszukiwaniem, wstawianiem, usuwaniem i aktualizacją rekordów. Program buforuje strony w RAM według LRU, odzyskuje miejsce po usunięciu i liczy transfery stron osobno dla indeksu i danych.
+A disk-backed B-tree in C++ that supports searching, inserting, deleting, and updating records. The program caches pages in RAM using least recently used (LRU) replacement, reuses space freed by deletions, and counts page transfers separately for the index and data files.
 
-## Uruchomienie
+## Getting started
 
-1. Otwórz `b_tree_project.sln` w Visual Studio 2022 z zainstalowanymi narzędziami **Desktop development with C++** (MSVC v143).
-2. Zbuduj rozwiązanie w konfiguracji **Debug | x64**.
-3. Z katalogu repozytorium uruchom program w osobnym katalogu roboczym. Bieżące ustawienie `CREATE_NEW_FILES = true` w `main.cpp` zeruje `dane.bin` i `indeks.bin` przy starcie.
+1. Open `b_tree_project.sln` in Visual Studio 2022 with the **Desktop development with C++** workload (MSVC v143).
+2. Build the solution in **Debug | x64**.
+3. From the repository directory, run the program in a separate working directory. With the current `CREATE_NEW_FILES = true` setting in `main.cpp`, the program resets `dane.bin` and `indeks.bin` at startup.
 
 ```powershell
 $exe = (Resolve-Path .\x64\Debug\b_tree_project.exe).Path
@@ -17,109 +17,109 @@ Push-Location demo-run
 Pop-Location
 ```
 
-Bez `--file` program działa interaktywnie. Domyślne `d` to `2`, bufor indeksu ma `8` ramek, a bufor danych `4`. Każda ramka mieści jedną stronę.
+Omit `--file` to enter commands interactively. The default order is `d = 2`. The index buffer has eight frames by default, and the data buffer has four. Each frame holds one page.
 
-| Polecenie | Działanie |
+| Command | Action |
 |---|---|
-| `I 40 7 8 9` | Wstawia klucz `40` i wartości `a=7`, `b=8`, `c=9` |
-| `R 40` | Odczytuje rekord o kluczu `40` |
-| `U 40 1 2 3` | Zmienia wartości `a`, `b`, `c` rekordu `40` |
-| `D 40` | Usuwa rekord o kluczu `40` |
-| `P` / `V` | Wypisuje rekordy według klucza / pokazuje strukturę obu plików |
-| `A` / `G 20` / `F plik.txt` | Przełącza automatyczny podgląd / dodaje losowe rekordy / wykonuje polecenia z pliku |
-| `C` / `H` / `Q` | Czyści bazę i pozwala zmienić parametry / pokazuje pomoc / zapisuje bufory i kończy |
+| `I 40 7 8 9` | Inserts key `40` with `a=7`, `b=8`, and `c=9` |
+| `R 40` | Reads the record with key `40` |
+| `U 40 1 2 3` | Updates the `a`, `b`, and `c` fields of record `40` |
+| `D 40` | Deletes the record with key `40` |
+| `P` / `V` | Lists records in key order / displays the structure of both files |
+| `A` / `G 20` / `F file.txt` | Toggles automatic display / inserts random records / runs commands from a file |
+| `C` / `H` / `Q` | Resets the database and prompts for settings / shows help / flushes the buffers and exits |
 
-## Jak są zapisane rekordy
-
-```text
-indeks.bin  [BTreeHeader]    [węzeł #0] [węzeł #1] [węzeł #2] ...
-dane.bin    [DataFileHeader] [strona 0] [strona 1] [strona 2] ...
-                             @0–@3      @4–@7      @8–@11
-```
-
-- **`IndexEntry`** to `(key, address)`. Wpis `(40, @5)` mówi, że pełny rekord leży w `dane.bin` pod `@5`.
-- **`BTreePage`** to cały węzeł. `m` liczy używane wpisy, `entries` trzyma wpisy indeksu, a `children` i `parent` wskazują numery stron `#` w `indeks.bin`. Węzeł wewnętrzny z `m` kluczami ma `m + 1` dzieci. Nagłówek trzyma m.in. numer korzenia, wysokość i początek listy wolnych stron.
-- **`DataRecord`** zawiera `key`, `a`, `b`, `c`, `active` i `nextFree`. Strona `DataPage` ma cztery sloty. Dla `@5` strona to `5 / 4 = 1`, a pozycja to `5 % 4 = 1`, czyli drugi slot strony nr 1.
-- **`d`** jest parametrem drzewa. Zwykły węzeł ma od `d` do `2*d` kluczy, czyli od 2 do 4 dla `d = 2`. Korzeń niepustego drzewa może mieć jeden klucz. Stałe `MAX_D` określa rozmiar tablic w strukturze strony.
-
-## Odczyt — `R`
-
-1. `BTree::search()` bierze numer korzenia z nagłówka i pobiera jego stronę.
-2. `searchInPage()` robi bisekcję. Gdy znajdzie klucz, zwraca pozycję wpisu. Przy braku klucza zwraca pozycję, pod którą klucz pasowałby w posortowanej tablicy, a `search()` wybiera `children[pos]`.
-3. W liściu odsyłacz `-1` kończy szukanie. Przy trafieniu `DataFile::readRecord()` pobiera rekord bezpośrednio z adresu `@` odczytanego z indeksu.
-
-## Wstawianie — `I`
-
-1. **Sprawdź klucz.** `insert()` wyszukuje go w indeksie. Wykryty duplikat kończy operację.
-2. **Przydziel slot danych.** `DataFile::insertRecord()` umieszcza pełny rekord w slocie i zwraca jego adres `@`. W pustym drzewie `insert()` tworzy pierwszy korzeń, który jest liściem.
-3. **Zacznij od liścia.** Jeśli jest miejsce, bisekcja wyznacza pozycję. Kod przesuwa późniejsze wpisy w prawo, wstawia parę `(klucz, @adres)` i kończy.
-4. **Pełna strona? Spróbuj kompensacji.** `tryInsertCompensation()` sprawdza lewego, potem prawego bezpośredniego sąsiada pod tym samym rodzicem. Sąsiad musi mieć mniej niż `2*d` wpisów. `redistributePages()` łączy wpisy obu stron z separatorem rodzica, uwzględniając nowy wpis. Środek trafia do rodzica jako separator, pozostałe wpisy wracają do dwóch stron. Udana kompensacja kończy operację.
-5. **Kompensacja się nie udała? Podziel stronę.** W tablicy roboczej `overEntries` jest `2*d + 1` wpisów. Lewa połowa zostaje na starej stronie, prawa dostaje numer z `allocatePage()`. Mediana i numer prawej strony trafiają do `insEntry` i `insRightChild`. Kolejny obrót pętli próbuje wstawić je do rodzica. Jeśli podzielono korzeń, kod tworzy nowy korzeń i zwiększa wysokość.
+## How records are stored
 
 ```text
-d = 2, dodajemy 55 do pełnego prawego liścia, sąsiad ma miejsce:
-[10, 20] | 30 | [40, 50, 60, 70]   →   [10, 20, 30, 40] | 50 | [55, 60, 70]
-
-Gdy sąsiad nie ma miejsca, pełna strona się dzieli:
-[40, 50, 55, 60, 70]   →   stara #5 [40, 50] | 55 w górę | nowa #7 [60, 70]
+indeks.bin  [BTreeHeader]    [node #0] [node #1] [node #2] ...
+dane.bin    [DataFileHeader] [page 0]  [page 1]  [page 2]  ...
+                             @0–@3     @4–@7     @8–@11
 ```
 
-Rodzic ma już odsyłacz do `#5`. Za wpisem `55` kod dopisuje `#7` do `children[pos + 1]`. Przy podziale lub kompensacji węzłów wewnętrznych kod rozdziela też odsyłacze do dzieci i aktualizuje ich `parent`.
+- **`IndexEntry`** stores `(key, address)`. The entry `(40, @5)` points to the full record in slot `@5` of `dane.bin`.
+- **`BTreePage`** stores one node. `m` counts the entries in use, `entries` holds the index entries, and `children` and `parent` hold page numbers `#` in `indeks.bin`. An internal node with `m` keys has `m + 1` children. The index header stores the root page number, tree height, and free page list head, among other fields.
+- **`DataRecord`** holds `key`, `a`, `b`, `c`, `active`, and `nextFree`. A `DataPage` contains four slots. For `@5`, integer division gives page `5 / 4 = 1`, and the remainder `5 % 4 = 1` gives the second slot on that page.
+- **`d`** is the order used by this implementation. A non-root node has between `d` and `2*d` keys, so with `d = 2` it has between two and four. The root of a nonempty tree may have just one key. `MAX_D` determines the physical array sizes in each page.
 
-## Usuwanie — `D`
+## Search and read — `R`
 
-1. **Znajdź wpis.** Przy braku klucza `remove()` zwraca `false`. Przy trafieniu zapamiętuje `deletedDataAddr`, czyli adres rekordu do zwolnienia.
-2. **Usuń wpis z liścia.** Jeśli klucz jest w liściu, przesuń pozostałe wpisy w lewo i zmniejsz `m`. Jeśli klucz jest w węźle wewnętrznym, wybierz jego poprzednika. Od usuwanego wpisu zejdź raz w lewo, potem wybieraj skrajnie prawe dziecko `children[m]` aż do liścia. Przenieś ostatnią parę z liścia w miejsce usuwanego wpisu i zmniejsz `m` w tym liściu.
-3. **Zwolnij pierwotny slot danych.** `DataFile::removeRecord()` zwalnia `deletedDataAddr`. Przy podmianie `(40, @4)` na `(30, @7)` do puli trafia `@4`.
-4. **Sprawdź niedobór.** Naprawa zaczyna w liściu, z którego ubył wpis. Jeśli zwykła strona ma `m >= d`, operacja się kończy.
-5. **Za mało kluczy? Spróbuj kompensacji.** `tryDeleteCompensation()` sprawdza lewego, potem prawego sąsiada pod tym samym rodzicem. Sąsiad może pomóc, jeśli ma **więcej niż `d`** kluczy. Redystrybucja aktualizuje separator i naprawia obie strony. Po udanej kompensacji pętla kończy pracę.
-6. **Kompensacja się nie udała? Scal węzły.** `mergeWithSibling()` preferuje lewego sąsiada, jeśli istnieje. Zawsze zachowuje stronę leżącą po lewej od separatora. Dokłada do niej separator i wpisy po prawej. Z rodzica usuwa separator i odsyłacz do prawej strony, którą zwalnia przez `freePage()`. Kolejny obrót pętli sprawdza rodzica.
-7. **Obsłuż korzeń.** Korzeń z co najmniej jednym kluczem pozwala zakończyć naprawę. Gdy pusty korzeń ma jedno dziecko, dziecko przejmuje jego rolę i wysokość maleje. Gdy pusty korzeń jest liściem, kod zwalnia go i ustawia `rootPage = -1` oraz `height = 0`.
+1. `BTree::search()` takes the root page number from the header and fetches that page.
+2. `searchInPage()` uses binary search. On a hit, it returns the entry position. On a miss, it returns the position where the key would fit in the sorted entries, and `search()` follows `children[pos]`.
+3. In a leaf, the child value `-1` ends the search. On a hit, `DataFile::readRecord()` reads the record directly from the slot address `@` stored in the index entry.
+
+## Insertion — `I`
+
+1. **Look up the key.** `insert()` searches the index and rejects the operation if the key already exists.
+2. **Allocate a data slot.** `DataFile::insertRecord()` stores the full record and returns its address `@`. If the tree is empty, `insert()` creates a root that is also a leaf.
+3. **Start at the leaf.** If the leaf has room, binary search finds the insertion position. The code shifts later entries right, inserts `(key, @address)`, and finishes.
+4. **Page full? Try redistribution.** `tryInsertCompensation()` checks the immediate left sibling and then, if needed, the right sibling under the same parent. The sibling needs fewer than `2*d` entries. `redistributePages()` combines both pages' entries, the parent separator, and the new entry. The median replaces the separator, and the remaining entries go back into the two pages. A successful redistribution ends the operation.
+5. **Redistribution failed? Split the page.** The temporary `overEntries` array holds `2*d + 1` entries. The left half stays on the original page, and the right half gets a page number from `allocatePage()`. The median and new right page number go into `insEntry` and `insRightChild`. The next loop iteration inserts them into the parent. If the root splits, the code creates a new root and increases the height.
 
 ```text
-Kompensacja po usunięciu 10:
-[20] | 30 | [40, 50, 60]      →      [20, 30] | 40 | [50, 60]
+d = 2, insert 55 into the full right leaf, with room in the left sibling:
+[10, 20] | 30 | [40, 50, 60, 70]   ->   [10, 20, 30, 40] | 50 | [55, 60, 70]
 
-Scalenie po usunięciu 20:
-#0 [30] | 40 | #1 [50, 60]    →      #0 [30, 40, 50, 60], #1 wolna
+If the sibling has no room, split the full page:
+[40, 50, 55, 60, 70]   ->   old #5 [40, 50] | promote 55 | new #7 [60, 70]
 ```
 
-## Aktualizacja — `U`
+The parent already has the link to `#5`. The code inserts `55` at `entries[pos]` and puts the link to `#7` at `children[pos + 1]`. When internal nodes split or redistribute, the code moves the child links and updates `parent` in the affected children.
 
-1. `BTree::update()` szuka klucza i pobiera adres `@` z wpisu indeksu.
-2. `DataFile::updateRecord()` pobiera stronę do modyfikacji i zmienia pola `a`, `b`, `c` w aktywnym rekordzie pod tym adresem.
-3. Strona danych ma `dirty = true` i czeka na zapis. Przykładowo `U 40 7 8 9` przypisuje te trzy wartości rekordowi wskazanemu przez klucz `40`.
+## Deletion — `D`
 
-## Odzyskiwanie miejsca
+1. **Find the entry.** If the key is missing, `remove()` returns `false`. On a hit, it saves `deletedDataAddr`, the address of the record to free.
+2. **Remove an entry from a leaf.** If the key is in a leaf, shift later entries left and decrement `m`. If it is in an internal node, find its predecessor by following the child to its left, then taking the rightmost child at each level until reaching a leaf. Copy that leaf's last entry over the deleted entry and decrement `m` in the leaf.
+3. **Free the original data slot.** `DataFile::removeRecord()` frees `deletedDataAddr`. If `(30, @7)` replaced `(40, @4)` in the index, the slot returned to the free list is `@4`.
+4. **Check for underflow.** Start at the leaf that lost an entry. If a non-root page still has `m >= d` keys, the operation finishes.
+5. **Too few keys? Try redistribution.** `tryDeleteCompensation()` checks the immediate left sibling and then the right sibling under the same parent. A sibling can help if it has **more than `d`** keys. Redistribution balances the two pages and replaces the separator. Once it succeeds, the repair loop ends.
+6. **Redistribution failed? Merge the nodes.** `mergeWithSibling()` picks the left sibling if one exists, otherwise the right. It keeps the page on the left of the separator and appends the separator and the right page's entries and child links. The parent loses the separator and its link to the right page. `freePage()` releases that page, and the next loop iteration checks the parent for underflow.
+7. **Handle the root.** A root with at least one key is valid. If an empty root has one child, that child becomes the new root and the tree loses a level. If an empty root is a leaf, the code frees it and sets `rootPage = -1` and `height = 0`.
 
-| Plik | Początek listy w nagłówku | Gdzie jest `nextFree` | Zwalnianie / przydzielanie |
+```text
+Redistribution after deleting 10:
+[20] | 30 | [40, 50, 60]      ->      [20, 30] | 40 | [50, 60]
+
+Merge after deleting 20:
+#0 [30] | 40 | #1 [50, 60]    ->      #0 [30, 40, 50, 60], #1 freed
+```
+
+## Update — `U`
+
+1. `BTree::update()` finds the key and gets its address `@` from the index entry.
+2. `DataFile::updateRecord()` fetches the data page for modification and replaces `a`, `b`, and `c` in the active record at that address.
+3. The data page is marked `dirty` and waits to be written. For example, `U 40 7 8 9` assigns those three values to the record with key `40`.
+
+## Reusing freed space
+
+| File | List head in the header | Where `nextFree` is stored | Free / allocate |
 |---|---|---|---|
-| `dane.bin` | `firstFreeSlot` | w `DataRecord` | `removeRecord()` / `insertRecord()` |
-| `indeks.bin` | `freeListHead` | w `BTreePage` | `freePage()` / `allocatePage()` |
+| `dane.bin` | `firstFreeSlot` | `DataRecord` | `removeRecord()` / `insertRecord()` |
+| `indeks.bin` | `freeListHead` | `BTreePage` | `freePage()` / `allocatePage()` |
 
-1. **Zwalniasz miejsce.** W jego `nextFree` zapisujesz dotychczasowy początek listy. Potem aktualizujesz nagłówek. Jeśli `@7` było wolne i zwalniasz `@4`, powstaje `@4 → @7`. W danych ustawiasz też `active = false`.
-2. **Przydzielasz miejsce.** Bierzesz pierwszy numer z nagłówka. Przed nadpisaniem odczytujesz `nextFree` i przesuwasz początek listy. Kolejny rekord zajmuje `@4`, a nagłówek wskazuje `@7`.
-3. **Lista pusta (`-1`).** Dane przydzielają kolejny adres z `totalSlots`, a indeks kolejną stronę z `totalPages`.
+1. **Free a slot or page.** Store the old list head in its `nextFree`, then point the header to the newly freed slot or page. If `@7` was free and you release `@4`, the list becomes `@4 → @7`. For a data slot, also set `active = false`.
+2. **Reuse a slot or page.** Take the first number from the header. Before overwriting the old contents, read `nextFree` and make it the new list head. The next record takes `@4`, and the header now points to `@7`.
+3. **Empty list (`-1`).** The data file takes the next address from `totalSlots`, and the index takes the next page number from `totalPages`.
 
-Usunięcie rekordu zwalnia jeden slot `@`. Strona `#` trafia do swojej listy, gdy cały węzeł przestaje być potrzebny, np. po scaleniu lub zmianie korzenia. Odzyskane miejsce można zobaczyć poleceniem `V`.
+Deleting a record frees one data slot `@`. An index page `#` goes on its free list when the entire node is no longer needed, for example after a merge or when a child takes over as root. Use `V` to see the reclaimed slots and pages.
 
-## Bufory i pomiar I/O
+## Buffers and I/O counts
 
-- `fetchPage()` pobiera stronę indeksu przez bufor, a `storePage()` umieszcza zmienioną stronę w ramce i ustawia `dirty`. W danych operacje modyfikujące pobierają stronę przez `getPage(..., true)`.
-- Przy braku wolnej ramki LRU wybiera stronę z najmniejszym `lastUsed`. Jeśli jest `dirty`, program zapisuje ją przed wyparciem. Dlatego zwykły odczyt może naliczyć zapis zmiany wykonanej podczas wcześniejszej komendy.
-- `Q` zapisuje strony, które nadal są `dirty`. Liczniki dotyczą transferów stron indeksu i danych. Nagłówki oraz diagnostyczny podgląd `V` są obsługiwane poza tymi licznikami.
+- `fetchPage()` gets an index page through its buffer. `storePage()` puts the updated page into a frame and marks it `dirty`. Data operations that modify a page use `getPage(..., true)`.
+- If every frame is occupied, LRU picks the page with the smallest `lastUsed` value. A dirty page is written before eviction. A read command can therefore count a write for a modification made by an earlier command.
+- `Q` writes pages that are still dirty. The counters track index and data page transfers. Header writes and the diagnostic reads used by `V` are handled separately.
 
-## Eksperyment
+## Experiment
 
-Skrypt [eksperyment.py](eksperyment.py) porównuje `d = 2, 4, 8` dla `N = 256, 1024, 4096` przy ośmiu ramkach indeksu. Dla `N = 4096` powtarza pomiar z 32 ramkami. Bufor danych ma cztery ramki we wszystkich próbach. Po przygotowaniu `N` rekordów skrypt wykonuje po 128 poleceń `R`, `U`, `I` i `D`. Każda konfiguracja ma trzy próby z ziarnami `101`, `202`, `303`. Końcowe `P` sprawdza zbiór kluczy. Skrypt zapisuje pomiary do `pomiary.csv`.
+The [experiment script](eksperyment.py) compares `d = 2, 4, 8` for `N = 256, 1024, 4096` with eight index buffer frames. It repeats the test for `N = 4096` with 32 index frames. The data buffer has four frames in all runs. After loading `N` records, the script runs 128 commands of each type in order: `R`, `U`, `I`, and `D`. Each configuration is run three times with seeds `101`, `202`, and `303`. The final `P` checks the resulting key set. The script writes the measurements to `pomiary.csv`.
 
 ```powershell
 python .\eksperyment.py .\x64\Debug\b_tree_project.exe
 ```
 
-## Gdzie znaleźć kod
+## Source files
 
-- [`BTree.cpp`](b_tree_project/BTree.cpp) i [`BTree.h`](b_tree_project/BTree.h) — operacje na drzewie, bufor indeksu i wolne strony.
-- [`DataFile.cpp`](b_tree_project/DataFile.cpp) i [`DataFile.h`](b_tree_project/DataFile.h) — rekordy, strony danych, bufor i wolne sloty.
-- [`Common.h`](b_tree_project/Common.h) — `DataRecord`, `IndexEntry`, stałe i `IOStats`.
-- [`main.cpp`](b_tree_project/main.cpp) — polecenia, parametry uruchomienia i raportowanie I/O.
+- [`BTree.cpp`](b_tree_project/BTree.cpp) and [`BTree.h`](b_tree_project/BTree.h) — tree operations, the index buffer, and free index pages.
+- [`DataFile.cpp`](b_tree_project/DataFile.cpp) and [`DataFile.h`](b_tree_project/DataFile.h) — records, data pages, the data buffer, and free slots.
+- [`Common.h`](b_tree_project/Common.h) — `DataRecord`, `IndexEntry`, constants, and `IOStats`.
+- [`main.cpp`](b_tree_project/main.cpp) — commands, startup options, and I/O reporting.
