@@ -1,0 +1,30 @@
+# Demo B-drzewa dla pustej bazy, d=2.
+# Pierwsze cztery rekordy wypelniaja korzen. Piaty powoduje jego podzial.
+I 30 3 4 5
+I 10 1 2 3
+I 50 5 6 7
+I 20 2 3 4
+I 40 4 5 6
+V
+
+# Duplikat ma zostac odrzucony. Aktualizacja zmienia dane rekordu 40 pod @4.
+I 40 0 0 0
+R 40
+U 40 7 8 9
+R 40
+
+# Prawy lisc po dodaniu 60 ma trzy klucze i moze pomoc w kompensacji.
+I 60 6 7 8
+D 10
+V
+
+# Usuniecie 20 wywoluje scalenie. Prawy lisc ma tylko dwa klucze.
+# Klucz 20 lezal pod @3. Nowy rekord 99 powinien zajac to samo miejsce.
+D 20
+R 20
+V
+I 99 2 2 2
+V
+
+# Oczekiwana kolejnosc kluczy: 30, 40, 50, 60, 99.
+P

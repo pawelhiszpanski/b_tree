@@ -1,0 +1,11 @@
+.vs/
+x64/
+Debug/
+Release/
+*.vcxproj.user
+*.exe
+*.obj
+*.pdb
+*.bin
+__pycache__/
+pomiary.csv
