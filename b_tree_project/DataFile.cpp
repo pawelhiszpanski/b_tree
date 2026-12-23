@@ -2,24 +2,24 @@
 #include <iostream>
 #include <iomanip>
 
-// Przygotowuje bufor stron danych z co najmniej jedna ramka i zapamietuje nazwe pliku.
+// Sets up the data page buffer with at least one frame and stores the file name.
 DataFile::DataFile(const std::string& path, int bufCapacity)
     : filename(path), bufferCap(bufCapacity), accessCounter(0) {
     if (bufferCap < 1) bufferCap = 1;
     buffer.resize(bufferCap);
 }
 
-// Zapisuje oczekujace zmiany i zamyka otwarty plik danych.
+// Flushes pending changes and closes the open data file.
 DataFile::~DataFile() {
     if (file.is_open()) {
-        // Przy zamykaniu zapisujemy ewentualne brudne strony z bufora
+        // Flush any dirty pages from the buffer on close
         IOStats dummy;
         flushAll(dummy);
         file.close();
     }
 }
 
-// Otwiera plik danych i wczytuje jego naglowek albo tworzy pusty plik. createNew = true nadpisuje stara baze.
+// Opens the data file and reads its header, or creates an empty file. createNew = true overwrites the old database.
 void DataFile::openOrCreate(bool createNew) {
     if (file.is_open()) {
         file.close();
@@ -27,17 +27,17 @@ void DataFile::openOrCreate(bool createNew) {
     clearBuffer();
 
     if (createNew) {
-        // Tworzymy nowy pusty plik binarny i zapisujemy poczatkowy naglowek
+        // Create an empty binary file and write its initial header
         file.open(filename, std::ios::binary | std::ios::in | std::ios::out | std::ios::trunc);
         header = DataFileHeader();
         writeHeader();
         return;
     }
 
-    // Probujemy otworzyc istniejacy plik
+    // Try to open the existing file
     file.open(filename, std::ios::binary | std::ios::in | std::ios::out);
     if (!file.is_open()) {
-        // Jesli nie istnieje, tworzymy nowy
+        // Create a file if it does not exist
         file.clear();
         file.open(filename, std::ios::binary | std::ios::in | std::ios::out | std::ios::trunc);
         header = DataFileHeader();
@@ -48,7 +48,7 @@ void DataFile::openOrCreate(bool createNew) {
     }
 }
 
-// Oznacza wszystkie ramki jako puste i zeruje licznik LRU. Nie wykonuje zapisow.
+// Marks all frames empty and resets the LRU counter without writing pages.
 void DataFile::clearBuffer() {
     for (int i = 0; i < bufferCap; i++) {
         buffer[i].pageId = -1;
@@ -58,18 +58,18 @@ void DataFile::clearBuffer() {
     accessCounter = 0;
 }
 
-// Zapisuje na poczatku pliku liczniki rekordow i numer pierwszego wolnego miejsca.
+// Writes the record counts and the first free slot at the start of the file.
 void DataFile::writeHeader() {
     file.clear();
-    file.seekp(0, std::ios::beg);       // ustawia miejsce zapisu
+    file.seekp(0, std::ios::beg);       // Set the write position
     file.write(reinterpret_cast<const char*>(&header), sizeof(DataFileHeader));
     file.flush();
 }
 
-// Wczytuje naglowek z poczatku pliku. Przy bledzie odczytu ustawia domyslny naglowek.
+// Reads the header from the start of the file. Uses a default header if the read fails.
 void DataFile::readHeader() {
     file.clear();
-    file.seekg(0, std::ios::beg);       // ustawia miejsce zapisu
+    file.seekg(0, std::ios::beg);       // Set the read position
     file.read(reinterpret_cast<char*>(&header), sizeof(DataFileHeader));
     if (!file) {
         file.clear();
@@ -77,23 +77,23 @@ void DataFile::readHeader() {
     }
 }
 
-// Wczytuje strone z czterema miejscami na rekordy i dolicza odczyt danych.
+// Reads a page with four record slots and counts one data read.
 void DataFile::readPageFromDisk(int pageId, DataPage& outPage, IOStats& stats) {
-    // Pozycja strony w pliku: najpierw naglowek, potem kolejne strony danych
+    // The file starts with the header, followed by the data pages
     std::streamoff offset = sizeof(DataFileHeader) + static_cast<std::streamoff>(pageId) * sizeof(DataPage);
     file.clear();
     file.seekg(offset, std::ios::beg);
     file.read(reinterpret_cast<char*>(&outPage), sizeof(DataPage));
 
     if (!file) {
-        // Jesli strona nie zostala jeszcze zapisana na dysku (np. nowa strona na koncu), zerujemy ja
+        // Use an empty page if it has not been written to disk yet, for example a new page at the end
         file.clear();
         outPage = DataPage();
     }
     stats.dataReads++;
 }
 
-// Zapisuje wszystkie miejsca z jednej strony i dolicza zapis danych.
+// Writes all slots on one page and counts one data write.
 void DataFile::writePageToDisk(int pageId, const DataPage& page, IOStats& stats) {
     std::streamoff offset = sizeof(DataFileHeader) + static_cast<std::streamoff>(pageId) * sizeof(DataPage);
     file.clear();
@@ -103,16 +103,16 @@ void DataFile::writePageToDisk(int pageId, const DataPage& page, IOStats& stats)
     stats.dataWrites++;
 }
 
-// Wybiera wolna ramke albo najdawniej uzywana. Zmieniona strone zapisuje przed jej zastapieniem.
+// Picks an empty or least recently used frame. Writes a dirty page before replacing it.
 int DataFile::selectVictimFrame(IOStats& stats) {
-    // Szukamy wolnej ramki w buforze
+    // Look for an empty buffer frame
     for (int i = 0; i < bufferCap; i++) {
         if (buffer[i].pageId == -1) {
             return i;
         }
     }
 
-    // Jesli wszystkie ramki zajete, wybieramy najdawniej uzywana (LRU)
+    // If every frame is used, choose the least recently used one (LRU)
     int victim = 0;
     for (int i = 1; i < bufferCap; i++) {
         if (buffer[i].lastUsed < buffer[victim].lastUsed) {
@@ -120,7 +120,7 @@ int DataFile::selectVictimFrame(IOStats& stats) {
         }
     }
 
-    // Jesli ofiara byla modyfikowana (dirty), zapisujemy ja na dysk przed nadpisaniem
+    // Write the victim page to disk before replacing it if it is dirty
     if (buffer[victim].dirty) {
         writePageToDisk(buffer[victim].pageId, buffer[victim].page, stats);
         buffer[victim].dirty = false;
@@ -129,12 +129,12 @@ int DataFile::selectVictimFrame(IOStats& stats) {
     return victim;
 }
 
-// Zwraca wskaznik do strony w ramce. Przy braku w RAM odczytuje strone z pliku. markDirty zglasza potrzebe pozniejszego zapisu.
+// Returns a pointer to the buffered page. Loads it on a miss. markDirty flags it for a later write.
 DataPage* DataFile::getPage(int pageId, IOStats& stats, bool markDirty) {
-    // Kazde pobranie strony odswieza kolejnosc LRU, rowniez przy trafieniu w RAM.
+    // Every page access updates LRU, including a buffer hit.
     accessCounter++;
 
-    // Sprawdzamy czy strona jest juz w buforze RAM
+    // Check if the page is already in the buffer
     for (int i = 0; i < bufferCap; i++) {
         if (buffer[i].pageId == pageId) {
             buffer[i].lastUsed = accessCounter;
@@ -143,7 +143,7 @@ DataPage* DataFile::getPage(int pageId, IOStats& stats, bool markDirty) {
         }
     }
 
-    // Brak w buforze - musimy zwolnic ramke i wczytac strone z dysku
+    // Buffer miss: find a frame and read the page from disk
     int frameIdx = selectVictimFrame(stats);
     readPageFromDisk(pageId, buffer[frameIdx].page, stats);
     buffer[frameIdx].pageId = pageId;
@@ -153,34 +153,34 @@ DataPage* DataFile::getPage(int pageId, IOStats& stats, bool markDirty) {
     return &buffer[frameIdx].page;
 }
 
-// Najpierw bierze miejsce z listy wolnych. Gdy lista jest pusta, przydziela adres na koncu pliku.
-// Zwraca numer slotu, ktory BTree zapisze obok klucza.
+// Takes a slot from the free list first. If the list is empty, appends at the end of the file.
+// Returns the slot number that BTree stores alongside the key.
 int DataFile::insertRecord(const DataRecord& rec, IOStats& stats) {
     int address;
 
     if (header.firstFreeSlot != -1) {
-        // Ponowne wykorzystanie miejsca zwolnionego podczas usuwania
+        // Reuse a slot freed by deletion
         address = header.firstFreeSlot;
         int pageId = address / DATA_PAGE_SIZE;
         int slot = address % DATA_PAGE_SIZE;
 
         DataPage* page = getPage(pageId, stats, true);
-        // Zapisujemy kolejny wolny slot z usuwanego rekordu jako nowy poczatek listy wolnych
+        // Read the next free slot and make it the new head of the free list
         header.firstFreeSlot = page->records[slot].nextFree;
         page->records[slot] = rec;
         page->records[slot].active = true;
         page->records[slot].nextFree = -1;
     }
     else {
-        // Brak wolnych miejsc - dopisujemy na koniec pliku
+        // No free slots: append at the end of the file
         address = header.totalSlots;
         int pageId = address / DATA_PAGE_SIZE;
         int slot = address % DATA_PAGE_SIZE;
 
         DataPage* page = nullptr;
         if (slot == 0) {
-            // Pierwszy rekord na calkiem nowej stronie - nie musimy jej wczytywac z dysku!
-            // Rezerwujemy ramke w buforze dla nowej pustej strony.
+            // First record on a new page, so there is no page to read from disk
+            // Reserve a buffer frame for the new empty page.
             accessCounter++;
             int frameIdx = selectVictimFrame(stats);
             buffer[frameIdx].page = DataPage();
@@ -190,7 +190,7 @@ int DataFile::insertRecord(const DataRecord& rec, IOStats& stats) {
             page = &buffer[frameIdx].page;
         }
         else {
-            // Strona juz istnieje (jest niepelna), wiec pobieramy ja przez bufor
+            // The page already exists and has room, so fetch it through the buffer
             page = getPage(pageId, stats, true);
         }
 
@@ -200,13 +200,13 @@ int DataFile::insertRecord(const DataRecord& rec, IOStats& stats) {
         header.totalSlots++;
     }
 
-    // Przy ponownym uzyciu slotu rosnie tylko liczba aktywnych rekordow.
+    // Reusing a slot only increases the active record count.
     header.activeCount++;
     writeHeader();
     return address;
 }
 
-// Z adresu wylicza numer strony i miejsce. Kopiuje aktywny rekord do outRec, a przy braku zwraca false.
+// Calculates the page and slot from the address. Copies an active record to outRec or returns false.
 bool DataFile::readRecord(int address, DataRecord& outRec, IOStats& stats) {
     if (address < 0 || address >= header.totalSlots) {
         return false;
@@ -222,7 +222,7 @@ bool DataFile::readRecord(int address, DataRecord& outRec, IOStats& stats) {
     return true;
 }
 
-// Zmienia tylko pola a, b, c aktywnego rekordu. Adres i klucz nie zmieniaja sie.
+// Updates only a, b, and c of an active record.
 bool DataFile::updateRecord(int address, const DataRecord& newRec, IOStats& stats) {
     if (address < 0 || address >= header.totalSlots) {
         return false;
@@ -235,14 +235,14 @@ bool DataFile::updateRecord(int address, const DataRecord& newRec, IOStats& stat
         return false;
     }
 
-    // Aktualizujemy dane rekordu (zachowujac klucz i status active)
+    // Update the data fields while keeping the key and active flag
     page->records[slot].a = newRec.a;
     page->records[slot].b = newRec.b;
     page->records[slot].c = newRec.c;
     return true;
 }
 
-// Oznacza rekord jako nieaktywny i dopina jego adres na poczatek listy wolnych miejsc.
+// Marks the record inactive and adds its address to the front of the free list.
 bool DataFile::removeRecord(int address, IOStats& stats) {
     if (address < 0 || address >= header.totalSlots) {
         return false;
@@ -251,22 +251,22 @@ bool DataFile::removeRecord(int address, IOStats& stats) {
     int slot = address % DATA_PAGE_SIZE;
 
     DataPage* page = getPage(pageId, stats, true);
-    // jesli miejsce juz jest wolne
+    // The slot is already free
     if (!page->records[slot].active) {
         return false;
     }
 
-    // Oznaczamy slot jako wolny i dopinamy go na poczatek listy wolnych miejsc
+    // Mark the slot free and add it to the front of the free list
     page->records[slot].active = false;
     page->records[slot].nextFree = header.firstFreeSlot;
     header.firstFreeSlot = address;
-    // totalSlots pozostaje bez zmian, bo zwolnione miejsce nadal istnieje
+    // The slot still exists, so it remains counted in totalSlots
     header.activeCount--;
     writeHeader();
     return true;
 }
 
-// Zapisuje wszystkie strony czekajace na zapis, czysci flagi dirty i zapisuje naglowek.
+// Writes all dirty pages, clears their flags, and writes the header.
 void DataFile::flushAll(IOStats& stats) {
     for (int i = 0; i < bufferCap; i++) {
         if (buffer[i].pageId != -1 && buffer[i].dirty) {
@@ -279,14 +279,14 @@ void DataFile::flushAll(IOStats& stats) {
     }
 }
 
-// dzieli liczbe przydzielonych miejsc przez 4 i zaokragla w gore
-// Zwraca liczbe stron potrzebnych na wszystkie dotad przydzielone miejsca, takze zwolnione.
+// Divide the allocated slot count by four and round up
+// Returns the number of pages needed for all allocated slots, including freed slots.
 int DataFile::getTotalPages() const {
     if (header.totalSlots == 0) return 0;
     return (header.totalSlots + DATA_PAGE_SIZE - 1) / DATA_PAGE_SIZE;
 }
 
-// Wypisuje strony danych w kolejnosci pliku, pokazujac aktywne rekordy, wolne miejsca i nieprzydzielone sloty.
+// Prints data pages in file order, showing active records, free slots, and unallocated slots.
 void DataFile::printContents() {
     std::cout << "\n--- ZAWARTOSC PLIKU DANYCH (" << filename << ") ---\n";
     std::cout << "Aktywne rekordy: " << header.activeCount
@@ -301,11 +301,11 @@ void DataFile::printContents() {
 
     int pages = getTotalPages();
     for (int p = 0; p < pages; p++) {
-        // Tymczasowa kopia do wyswietlenia nie zajmuje ramki LRU.
+        // The temporary display copy does not use an LRU frame.
         DataPage page;
         bool inBuffer = false;
 
-        // Sprawdzamy najpierw w buforze (bez modyfikacji LRU i bez zliczania I/O)
+        // Check the buffer first without changing LRU or counting I/O
         for (int i = 0; i < bufferCap; i++) {
             if (buffer[i].pageId == p) {
                 page = buffer[i].page;

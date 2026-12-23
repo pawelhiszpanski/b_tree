@@ -6,97 +6,97 @@
 #include <vector>
 #include <fstream>
 
-// Naglowek pliku glownego z danymi -> na poczatku pliku
+// Main data file header stored at the start of the file
 struct DataFileHeader {
-    int totalSlots;      // Calkowita liczba slotow w pliku (zajetych + wolnych)
-    int activeCount;     // Liczba aktualnie aktywnych rekordow
-    int firstFreeSlot;   // Adres pierwszego wolnego slotu (-1 jesli brak wolnych miejsc)
+    int totalSlots;      // Total number of allocated slots, active and free
+    int activeCount;     // Number of active records
+    int firstFreeSlot;   // Address of the first free slot (-1 if none)
 
-    // Inicjuje pusty plik danych, bez przydzielonych miejsc.
+    // Starts with an empty data file and no allocated slots.
     DataFileHeader() : totalSlots(0), activeCount(0), firstFreeSlot(-1) {}
 };
 
-// Pojedyncza strona dyskowa w pliku glownym
+// One page in the data file
 struct DataPage {
     DataRecord records[DATA_PAGE_SIZE];
 };
 
-// Pojedyncza ramka w buforze RAM dla pliku danych
+// One RAM buffer frame for a data page
 struct DataBufferFrame {
-    int pageId;          // Numer strony (-1 oznacza pusta ramke)
-    DataPage page;       // Zawartosc strony
-    bool dirty;          // Czy strona zostala zmodyfikowana w RAM i wymaga zapisu na dysk
-    long long lastUsed;  // Znacznik czasu ostatniego uzycia (do polityki LRU)
+    int pageId;          // Page number (-1 means an empty frame)
+    DataPage page;       // Page contents
+    bool dirty;          // Whether the modified page needs to be written to disk
+    long long lastUsed;  // Last access counter value used by LRU
 
-    // Inicjuje pusta ramke, do ktorej pozniej trafi jedna strona danych.
+    // Starts with an empty frame for one data page.
     DataBufferFrame() : pageId(-1), dirty(false), lastUsed(0) {}
 };
 
-// Klasa zarzadzajaca plikiem glownym z danymi (warstwa blokowa + buforowanie + lista wolnych miejsc)
+// Manages the data file, page buffering, and the free slot list
 class DataFile {
 private:
     std::string filename;
     std::fstream file;
     DataFileHeader header;
 
-    std::vector<DataBufferFrame> buffer; // Bufor stron w pamieci operacyjnej (RAM)
-    int bufferCap;                       // Maksymalna liczba stron w buforze
-    long long accessCounter;             // Licznik do algorytmu zastepowania stron LRU
+    std::vector<DataBufferFrame> buffer; // Page buffer in RAM
+    int bufferCap;                       // Maximum number of pages in the buffer
+    long long accessCounter;             // Access counter for LRU page replacement
 
-    // Fizyczny odczyt strony z dysku
+    // Reads a page from disk
     void readPageFromDisk(int pageId, DataPage& outPage, IOStats& stats);
 
-    // Fizyczny zapis strony na dysk
+    // Writes a page to disk
     void writePageToDisk(int pageId, const DataPage& page, IOStats& stats);
 
-    // Zapisuje naglowek na poczatek pliku
+    // Writes the header at the start of the file
     void writeHeader();
 
-    // Wczytuje naglowek z poczatku pliku
+    // Reads the header from the start of the file
     void readHeader();
 
-    // Pobiera wskaznik do strony w buforze (jesli jej nie ma, wczytuje z dysku wg LRU)
+    // Returns a pointer to the buffered page, loading it with LRU replacement on a miss
     DataPage* getPage(int pageId, IOStats& stats, bool markDirty);
 
-    // Wyznacza indeks ramki do zastapienia (pusta lub najdawniej uzywana - LRU)
+    // Finds an empty frame or the least recently used one
     int selectVictimFrame(IOStats& stats);
 
 public:
     DataFile(const std::string& path, int bufCapacity = DEFAULT_DATA_BUF);
     ~DataFile();
 
-    // Otwiera lub tworzy nowy pusty plik danych
+    // Opens the data file or creates an empty one
     void openOrCreate(bool createNew);
 
-    // Wstawia nowy rekord i zwraca jego adres (slot) w pliku glownym
-    // Wykorzystuje zwolnione sloty z listy wolnych miejsc, jesli istnieja
+    // Inserts a record and returns its slot address in the data file
+    // Reuses a slot from the free list when possible
     int insertRecord(const DataRecord& rec, IOStats& stats);
 
-    // Odczytuje rekord spod zadanego adresu
+    // Reads the record at the given address
     bool readRecord(int address, DataRecord& outRec, IOStats& stats);
 
-    // Aktualizuje pola (a, b, c) istniejacego rekordu pod zadanym adresem
+    // Updates a, b, and c of the record at the given address
     bool updateRecord(int address, const DataRecord& newRec, IOStats& stats);
 
-    // Usuwa rekord (oznacza jako nieaktywny i dopisuje do listy wolnych miejsc)
+    // Marks a record inactive and adds its slot to the free list
     bool removeRecord(int address, IOStats& stats);
 
-    // Zrzuca wszystkie zmodyfikowane strony z bufora na dysk
+    // Flushes all modified buffer pages to disk
     void flushAll(IOStats& stats);
 
-    // Czysci zawartosc bufora (bez zapisu - uzywane przy resetowaniu pliku)
+    // Clears the buffer without writing, for use when resetting the file
     void clearBuffer();
 
-    // Zwraca statystyki rozmiaru pliku danych
-    // Zwraca liczbe aktywnych rekordow.
+    // Returns data file statistics
+    // Returns the number of active records.
     int getActiveCount() const { return header.activeCount; }
-    // Zwraca liczbe przydzielonych miejsc, lacznie ze zwolnionymi.
+    // Returns the number of allocated slots, including freed slots.
     int getTotalSlots() const { return header.totalSlots; }
     int getTotalPages() const;
-    // Zwraca adres pierwszego miejsca do ponownego uzycia albo -1.
+    // Returns the first reusable slot address, or -1.
     int getFirstFreeSlot() const { return header.firstFreeSlot; }
 
-    // Wyswietla czytelna dla czlowieka zawartosc pliku danych (nie wlicza I/O)
+    // Prints the data file contents without counting I/O
     void printContents();
 };
 

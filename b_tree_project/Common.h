@@ -6,19 +6,19 @@
 #include <string>
 #include <vector>
 
-const int DEFAULT_D = 2;          // Domyslny rzad B-drzewa (min. d kluczy, max. 2*d kluczy na stronie)
-const int MAX_D = 50;             // Maksymalny obslugiwany rzad drzewa (do eksperymentow z duzym d)
-const int DATA_PAGE_SIZE = 4;     // Liczba rekordow danych na jednej stronie pliku glownego
-const int DEFAULT_DATA_BUF = 4;   // Domyslna liczba stron w buforze RAM dla pliku danych
-const int DEFAULT_IDX_BUF = 8;    // Domyslna liczba stron w buforze RAM dla indeksu (min. h + 1)
+const int DEFAULT_D = 2;          // Default B-tree order (min. d keys, max. 2*d keys per node)
+const int MAX_D = 50;             // Largest supported order for experiments with higher d
+const int DATA_PAGE_SIZE = 4;     // Number of data records per data page
+const int DEFAULT_DATA_BUF = 4;   // Default number of RAM buffer pages for the data file
+const int DEFAULT_IDX_BUF = 8;    // Default number of RAM buffer pages for the index (min. h + 1)
 
-// Rekord przechowywany w pliku glownym z danymi
-// DANE.BIN
+// One record stored in the main data file
+// dane.bin
 struct DataRecord {
-    int key;        // Klucz glowny rekordu (liczba naturalna >= 0)
-    int a, b, c;    // Pola danych (z zadania 1)
-    bool active;    // Czy rekord jest aktywny (false = usuniety slot na liscie wolnych miejsc)
-    int nextFree;   // Jesli active == false, wskazuje kolejny wolny adres (-1 = koniec listy)
+    int key;        // Primary key (non-negative integer)
+    int a, b, c;    // Data fields from assignment 1
+    bool active;    // Whether the record is active (false for a freed slot)
+    int nextFree;   // Next free slot when active is false (-1 marks the end of the list)
 
     DataRecord() : key(-1), a(0), b(0), c(0), active(false), nextFree(-1) {}
     DataRecord(int k, int va, int vb, int vc)
@@ -26,17 +26,17 @@ struct DataRecord {
     }
 };
 
-// Pojedynczy wpis w indeksie B-drzewa: para (klucz, adres rekordu)
-// INDEKS.BIN
+// One B-tree index entry: a (key, record address) pair
+// indeks.bin
 struct IndexEntry {
-    int key;        // Klucz rekordu
-    int address;    // Numer slotu (indeks rekordu)
+    int key;        // Record key
+    int address;    // Slot number in the data file
 
     IndexEntry() : key(0), address(-1) {}
     IndexEntry(int k, int addr) : key(k), address(addr) {}
 };
 
-// Statystyki operacji dyskowych (odczyty i zapisy calych stron)
+// Disk I/O counters for whole-page reads and writes
 struct IOStats {
     int dataReads = 0;
     int dataWrites = 0;

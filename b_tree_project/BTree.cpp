@@ -3,16 +3,16 @@
 #include <iomanip>
 #include <queue>
 
-// Zapamietuje plik indeksu i przygotowuje ramki w RAM. Referencja do DataFile pozwala pobrac rekord po znalezieniu adresu.
+// Stores the index file name and sets up the buffer. DataFile lets us read a record once we know its address.
 BTree::BTree(const std::string& indexPath, DataFile& df, int order, int bufCapacity)
     : filename(indexPath), header(order), dataFile(df), bufferCap(bufCapacity), accessCounter(0) {
     if (header.d < 1) header.d = 1;
     if (header.d > MAX_D) header.d = MAX_D;
-    if (bufferCap < 2) bufferCap = 2; // Minimum 2 ramki w buforze
+    if (bufferCap < 2) bufferCap = 2; // At least two buffer frames
     buffer.resize(bufferCap);
 }
 
-// Przy zamykaniu obiektu zapisuje pozostale zmienione strony i zamyka plik indeksu.
+// Flushes any modified pages and closes the index file.
 BTree::~BTree() {
     if (file.is_open()) {
         IOStats dummy;
@@ -21,7 +21,7 @@ BTree::~BTree() {
     }
 }
 
-// Otwiera istniejacy indeks lub tworzy pusty. createNew = true nadpisuje poprzednia zawartosc.
+// Opens an existing index or creates an empty one. createNew = true overwrites the old contents.
 void BTree::openOrCreate(bool createNew, int order) {
     if (file.is_open()) {
         file.close();
@@ -50,7 +50,7 @@ void BTree::openOrCreate(bool createNew, int order) {
     }
 }
 
-// Oznacza ramki jako puste i zeruje licznik LRU. Ta funkcja sama nie zapisuje stron.
+// Marks all frames empty and resets the LRU counter without writing pages.
 void BTree::clearBuffer() {
     for (int i = 0; i < bufferCap; i++) {
         buffer[i].pageId = -1;
@@ -60,7 +60,7 @@ void BTree::clearBuffer() {
     accessCounter = 0;
 }
 
-// Zapisuje oczekujace zmiany, a potem przygotowuje bufor o nowej pojemnosci.
+// Flushes pending changes, then resizes the buffer.
 void BTree::setBufferCapacity(int newCap, IOStats& stats) {
     if (newCap < 2) newCap = 2;
     flushAll(stats);
@@ -69,7 +69,7 @@ void BTree::setBufferCapacity(int newCap, IOStats& stats) {
     buffer.resize(bufferCap);
 }
 
-// Zapisuje metadane indeksu na poczatku pliku, w tym aktualny numer korzenia.
+// Writes the index metadata at the start of the file, including the current root page.
 void BTree::writeHeader() {
     file.clear();
     file.seekp(0, std::ios::beg);
@@ -77,7 +77,7 @@ void BTree::writeHeader() {
     file.flush();
 }
 
-// Wczytuje metadane indeksu do RAM. Po nieudanym odczycie ustawia domyslny naglowek.
+// Reads the index metadata into RAM. Uses a default header if the read fails.
 void BTree::readHeader() {
     file.clear();
     file.seekg(0, std::ios::beg);
@@ -88,7 +88,7 @@ void BTree::readHeader() {
     }
 }
 
-// Odczytuje caly wezel spod pozycji wyliczonej z numeru strony i dolicza odczyt indeksu.
+// Reads the whole node at the offset calculated from its page number and counts one index read.
 void BTree::readPageFromDisk(int pageId, BTreePage& outPage, IOStats& stats) {
     std::streamoff offset = sizeof(BTreeHeader) + static_cast<std::streamoff>(pageId) * sizeof(BTreePage);
     file.clear();
@@ -101,7 +101,7 @@ void BTree::readPageFromDisk(int pageId, BTreePage& outPage, IOStats& stats) {
     stats.indexReads++;
 }
 
-// Zapisuje caly wezel pod jego numerem strony i dolicza zapis indeksu.
+// Writes the whole node at its page offset and counts one index write.
 void BTree::writePageToDisk(int pageId, const BTreePage& page, IOStats& stats) {
     std::streamoff offset = sizeof(BTreeHeader) + static_cast<std::streamoff>(pageId) * sizeof(BTreePage);
     file.clear();
@@ -111,16 +111,16 @@ void BTree::writePageToDisk(int pageId, const BTreePage& page, IOStats& stats) {
     stats.indexWrites++;
 }
 
-// Zwraca numer wolnej ramki lub wybiera LRU. Zmieniona strone zapisuje przed wymiana.
+// Picks an empty frame or the least recently used one. Writes a dirty page before eviction.
 int BTree::selectVictimFrame(IOStats& stats) {
-    // Szukamy pustej ramki
+    // Look for an empty frame
     for (int i = 0; i < bufferCap; i++) {
         if (buffer[i].pageId == -1) {
             return i;
         }
     }
 
-    // Wybieramy najdawniej uzywana ramke (LRU)
+    // Pick the least recently used frame (LRU)
     int victim = 0;
     for (int i = 1; i < bufferCap; i++) {
         if (buffer[i].lastUsed < buffer[victim].lastUsed) {
@@ -128,7 +128,7 @@ int BTree::selectVictimFrame(IOStats& stats) {
         }
     }
 
-    // Jesli ofiara byla zmodyfikowana, zapisujemy ja na dysk
+    // Write the victim page to disk if it was modified
     if (buffer[victim].dirty) {
         writePageToDisk(buffer[victim].pageId, buffer[victim].page, stats);
         buffer[victim].dirty = false;
@@ -137,11 +137,11 @@ int BTree::selectVictimFrame(IOStats& stats) {
     return victim;
 }
 
-// Kopiuje wezel z bufora do outPage. Przy braku w RAM pobiera go z pliku i odswieza lastUsed.
+// Copies the node from the buffer to outPage. Reads it from the file on a miss and updates lastUsed.
 void BTree::fetchPage(int pageId, BTreePage& outPage, IOStats& stats) {
     accessCounter++;
 
-    // Sprawdzamy czy strona znajduje sie juz w buforze RAM
+    // Check whether the page is already in RAM
     for (int i = 0; i < bufferCap; i++) {
         if (buffer[i].pageId == pageId) {
             buffer[i].lastUsed = accessCounter;
@@ -150,7 +150,7 @@ void BTree::fetchPage(int pageId, BTreePage& outPage, IOStats& stats) {
         }
     }
 
-    // Brak w buforze - wczytujemy z dysku
+    // Buffer miss: read the page from disk
     int frameIdx = selectVictimFrame(stats);
     readPageFromDisk(pageId, buffer[frameIdx].page, stats);
     buffer[frameIdx].pageId = pageId;
@@ -159,11 +159,11 @@ void BTree::fetchPage(int pageId, BTreePage& outPage, IOStats& stats) {
     outPage = buffer[frameIdx].page;
 }
 
-// Umieszcza aktualna wersje wezla w buforze RAM i oznacza DIRTY
+// Puts the current version of the node in the buffer and marks it dirty.
 void BTree::storePage(int pageId, const BTreePage& page, IOStats& stats) {
     accessCounter++;
 
-    // Jesli strona jest w buforze, aktualizujemy ja i oznaczamy jako dirty
+    // If the page is already buffered, replace it and mark it dirty
     for (int i = 0; i < bufferCap; i++) {
         if (buffer[i].pageId == pageId) {
             buffer[i].page = page;
@@ -173,7 +173,7 @@ void BTree::storePage(int pageId, const BTreePage& page, IOStats& stats) {
         }
     }
 
-    // Jesli nie ma jej juz w buforze to szukamy
+    // If the page is missing, find a frame for it
     int frameIdx = selectVictimFrame(stats);
     buffer[frameIdx].pageId = pageId;
     buffer[frameIdx].page = page;
@@ -181,18 +181,18 @@ void BTree::storePage(int pageId, const BTreePage& page, IOStats& stats) {
     buffer[frameIdx].lastUsed = accessCounter;
 }
 
-// Przydziela numer wolnej strony indeksu albo dopisuje kolejny numer. Zwraca numer nowego wezla.
+// Reuses a free index page or assigns the next page number. Returns the new node's page number.
 int BTree::allocatePage(const BTreePage& initialPage, IOStats& stats) {
     int pageId;
     if (header.freeListHead != -1) {
-        // Ponowne wykorzystanie zwolnionej strony z puli wolnych stron
+        // Reuse a page from the free list
         pageId = header.freeListHead;
         BTreePage freeP;
         fetchPage(pageId, freeP, stats);
         header.freeListHead = freeP.nextFree;
     }
     else {
-        // Brak wolnych stron - przydzielamy nowa strone na koncu pliku
+        // No free pages: allocate one at the end of the file
         pageId = header.totalPages++;
     }
 
@@ -201,8 +201,8 @@ int BTree::allocatePage(const BTreePage& initialPage, IOStats& stats) {
     return pageId;
 }
 
-// Dolacza nieuzywana strone indeksu na poczatek listy stron do ponownego uzycia.
-// np po scaleniu dwoch wezlow do jednego
+// Adds an unused index page to the front of the free list.
+// For example, after merging two nodes into one.
 void BTree::freePage(int pageId, IOStats& stats) {
     BTreePage emptyP;
     emptyP.m = 0;
@@ -211,12 +211,12 @@ void BTree::freePage(int pageId, IOStats& stats) {
     emptyP.nextFree = header.freeListHead;
     header.freeListHead = pageId;
 
-    // umieszcza wolna strone pod tym adresem
+    // Store the free page at this address
     storePage(pageId, emptyP, stats);
     writeHeader();
 }
 
-// Zapisuje strony oznaczone dirty, czysci ich flagi i zapisuje naglowek.
+// Writes dirty pages, clears their flags, and writes the header.
 void BTree::flushAll(IOStats& stats) {
     for (int i = 0; i < bufferCap; i++) {
         if (buffer[i].pageId != -1 && buffer[i].dirty) {
@@ -229,9 +229,9 @@ void BTree::flushAll(IOStats& stats) {
     }
 }
 
-// Szuka klucza w jednym wezle. Zwraca pozycje wpisu przy trafieniu lub pozycje dziecka/wstawienia przy braku klucza.
+// Searches one node. Returns the entry position on a hit, or the child/insertion position on a miss.
 int BTree::searchInPage(const BTreePage& page, int key, bool& found) const {
-    //  wyszukiwanie binarne (bisekcja) | left i right to pozycje w entries
+    //  Binary search: left and right are positions in entries
     int left = 0;
     int right = page.m - 1;
     found = false;
@@ -245,17 +245,17 @@ int BTree::searchInPage(const BTreePage& page, int key, bool& found) const {
         else if (key < page.entries[mid].key) {
             right = mid - 1;
         }
-        // Skoro szukany klucz jest wiekszy, pomijamy srodek i wszystko na lewo.
+        // The search key is larger, so skip the midpoint and everything to its left.
         else {
             left = mid + 1;
         }
     }
-    // Jesli nie znaleziono to left wskazuje indeks pierwszego klucza wiekszego od key -> czyli indeks dziecka p_i
+    // On a miss, left is the position of the first larger key and also the child index.
     return left;
 }
 
-// Zwraca strone i pozycje wpisu oraz adres danych przy trafieniu.
-// Przy braku klucza zachowuje ostatnia strone i pozycje potrzebna przy wstawianiu.
+// On a hit, returns the page, entry position, and data address.
+// On a miss, keeps the last page and the position needed for insertion.
 SearchResult BTree::search(int key, IOStats& stats) {
     SearchResult res;
     int s = header.rootPage;
@@ -267,7 +267,7 @@ SearchResult BTree::search(int key, IOStats& stats) {
         bool found = false;
         int pos = searchInPage(page, key, found);
 
-        // Zapamietujemy ostatni odwiedzony wezel, takze gdy klucza w nim nie ma.
+        // Remember the last node visited, even if it does not contain the key.
         res.pageId = s;
         res.index = pos;
 
@@ -277,8 +277,8 @@ SearchResult BTree::search(int key, IOStats& stats) {
             return res;
         }
 
-        // Schodzimy do odpowiedniego dziecka (w lisciu bedzie to -1 = NIL)
-        // pos wybiera pozycje w tablicy, a children[pos] podaje numer strony w indeks.bin.
+        // Follow the selected child (-1 in a leaf)
+        // pos is the array position. children[pos] is the page number in indeks.bin.
         s = page.children[pos];
     }
 
@@ -286,7 +286,7 @@ SearchResult BTree::search(int key, IOStats& stats) {
     return res;
 }
 
-// Szuka klucza w indeksie, a znaleziony adres przekazuje do DataFile. Wynik trafia do outRec.
+// Finds the key in the index and passes the address to DataFile. The record goes into outRec.
 bool BTree::readRecord(int key, DataRecord& outRec, IOStats& stats) {
     SearchResult res = search(key, stats);
     if (!res.found) {
@@ -295,8 +295,8 @@ bool BTree::readRecord(int key, DataRecord& outRec, IOStats& stats) {
     return dataFile.readRecord(res.address, outRec, stats);
 }
 
-// poprawia pole parent w dzieciach ktore zmienily rodzica
-// Poprawia numery rodzicow dzieci z podanego zakresu np. po podziale lub scaleniu wezla.
+// Fixes parent links for children that moved.
+// Updates the parent links in the given child range, for example after a split or merge.
 void BTree::updateChildrenParent(const BTreePage& page, int pageId, int fromIdx, int toIdx, IOStats& stats) {
     if (page.isLeaf) return;
     for (int i = fromIdx; i <= toIdx; i++) {
@@ -312,9 +312,9 @@ void BTree::updateChildrenParent(const BTreePage& page, int pageId, int fromIdx,
     }
 }
 
-// Lacz wpisy obu stron z separatorem i rozdziel je wokol mediany.
-// Zbiera wpisy lewego wezla, separator rodzica i wpisy prawego wezla. Mediana zostaje nowym separatorem.
-// Pozostale wpisy i ich dzieci rozdziela miedzy te same dwie strony. Obie tablice sa najpierw kopiowane, bo wejscie moze wskazywac na strony wyjsciowe.
+// Combine the entries from both pages with the separator and split them around the median.
+// Collect the left entries, the parent separator, and the right entries. The median becomes the new separator.
+// Redistribute the remaining entries and children between the same two pages. Copy the arrays first because input can refer to an output page.
 void redistributePages(BTreePage& left, BTreePage& right, IndexEntry& separator,
     int leftCount, const IndexEntry* leftEntries, const int* leftChildren,
     int rightCount, const IndexEntry* rightEntries, const int* rightChildren) {
@@ -327,7 +327,7 @@ void redistributePages(BTreePage& left, BTreePage& right, IndexEntry& separator,
     for (int i = 0; i <= leftCount; ++i) children[i] = leftChildren[i];
     for (int i = 0; i <= rightCount; ++i) children[leftCount + 1 + i] = rightChildren[i];
 
-    // Pozycja separatora dzieli tez uporzadkowana tablice dzieci.
+    // The separator position also divides the ordered child array.
     int total = leftCount + 1 + rightCount;
     int middle = total / 2;
     separator = entries[middle];
@@ -340,12 +340,12 @@ void redistributePages(BTreePage& left, BTreePage& right, IndexEntry& separator,
     for (int i = 0; i <= right.m; ++i) right.children[i] = children[middle + 1 + i];
 }
 
-// Szukamy bezposredniego sasiada pod tym samym rodzicem, ktory ma mniej niz 2d wpisow.
-// Jesli znajdziemy miejsce, rozdzielamy wpisy wraz z nowym wpisem i separatorem. false oznacza, ze trzeba wykonac podzial.
+// Look for an immediate sibling under the same parent with fewer than 2d entries.
+// If there is room, redistribute the entries including the new entry and separator. Return false if a split is needed.
 bool BTree::tryInsertCompensation(int currPageId, BTreePage& currPage,
     const IndexEntry& newEntry, int newRightChild, IOStats& stats) {
     if (currPage.parent == -1) {
-        return false; // Korzen nie ma braci
+        return false; // The root has no siblings
     }
 
     int d = header.d;
@@ -353,7 +353,7 @@ bool BTree::tryInsertCompensation(int currPageId, BTreePage& currPage,
     BTreePage parentPage;
     fetchPage(parentId, parentPage, stats);
 
-    // Szukamy indeksu currPageId wsrod dzieci rodzica
+    // Find currPageId in the parent's child array
     int idx = -1;
     for (int i = 0; i <= parentPage.m; i++) {
         if (parentPage.children[i] == currPageId) {
@@ -363,14 +363,14 @@ bool BTree::tryInsertCompensation(int currPageId, BTreePage& currPage,
     }
     if (idx == -1) return false;
 
-    // Przygotowujemy tymczasowa tablice dla przepe³nionej strony (2d + 1 kluczy)
+    // Prepare a temporary array for the overflowing page (2d + 1 keys)
     std::vector<IndexEntry> overEntries(2 * d + 1);
     std::vector<int> overChildren(2 * d + 2);
 
     bool dummyFound = false;
     int insPos = searchInPage(currPage, newEntry.key, dummyFound);
 
-    // przygotowanie zawartosci jednej strony po dodaniu wpisu
+    // Build the contents of the page with the new entry included
     for (int i = 0; i < insPos; i++) {
         overEntries[i] = currPage.entries[i];
         overChildren[i] = currPage.children[i];
@@ -383,7 +383,7 @@ bool BTree::tryInsertCompensation(int currPageId, BTreePage& currPage,
         overChildren[i + 2] = currPage.children[i + 1];
     }
 
-    // Sprawdzamy lewego brata, a jesli pelny lub brak -> prawego brata
+    // Check the left sibling first, then the right if the left is missing or full
     int siblingId = -1;
     bool siblingIsLeft = false;
     BTreePage siblingPage;
@@ -406,10 +406,10 @@ bool BTree::tryInsertCompensation(int currPageId, BTreePage& currPage,
     }
 
     if (siblingId == -1) {
-        return false; // Obaj bracia sa pelni -> kompensacja niemozliwa
+        return false; // No sibling has room, so redistribution is impossible
     }
 
-    // Zbieramy wszystkie klucze i dzieci: (lewa strona) + (klucz z rodzica) + (prawa strona)
+    // Collect the keys and children from the left page, parent separator, and right page
     int sepIdx = siblingIsLeft ? idx - 1 : idx;
     BTreePage& leftTarget = siblingIsLeft ? siblingPage : currPage;
     BTreePage& rightTarget = siblingIsLeft ? currPage : siblingPage;
@@ -430,25 +430,25 @@ bool BTree::tryInsertCompensation(int currPageId, BTreePage& currPage,
     storePage(rightTargetId, rightTarget, stats);
     storePage(parentId, parentPage, stats);
 
-    // Jesli to wezly wewnetrzne, aktualizujemy wskazniki parent u dzieci
+    // For internal nodes, update the parent links in their children
     updateChildrenParent(leftTarget, leftTargetId, 0, leftTarget.m, stats);
     updateChildrenParent(rightTarget, rightTargetId, 0, rightTarget.m, stats);
 
     return true;
 }
 
-// Odrzuca duplikat, zapisuje rekord w pliku danych i wstawia pare (klucz, adres) do indeksu.
+// Rejects duplicates, stores the record in the data file, and inserts the (key, address) pair in the index.
 bool BTree::insert(const DataRecord& rec, IOStats& stats) {
-    // Wyszukujemy klucz w B-drzewie
+    // Look up the key in the B-tree
     SearchResult res = search(rec.key, stats);
     if (res.found) {
-        return false; // klucz juz istnieje
+        return false; // The key already exists
     }
 
-    // Zapisujemy rekord w pliku glownym i pobieramy jego adres
+    // Store the record in the data file and get its address
     int dataAddr = dataFile.insertRecord(rec, stats);
 
-    // drzewo bylo puste -> tworzymy korzen
+    // The tree is empty, so create the root
     if (header.rootPage == -1) {
         BTreePage root;
         root.m = 1;
@@ -465,10 +465,10 @@ bool BTree::insert(const DataRecord& rec, IOStats& stats) {
         return true;
     }
 
-    // Wstawiamy (klucz, adres) zaczynajac od strony liscia, na ktorej zakonczono search()
+    // Insert the (key, address) pair starting at the leaf where search() ended
     int currPageId = res.pageId;
     IndexEntry insEntry(rec.key, dataAddr);
-    // Nowy wpis w lisciu nie ma dziecka. Po podziale przekazemy tu numer prawej strony.
+    // A new entry in a leaf has no child. After a split, carry the new right page here.
     int insRightChild = -1;
     int d = header.d;
 
@@ -476,12 +476,12 @@ bool BTree::insert(const DataRecord& rec, IOStats& stats) {
         BTreePage currPage;
         fetchPage(currPageId, currPage, stats);
 
-        // Jesli na stronie jest miejsce (m < 2d), wstawiamy bezposrednio
+        // Insert directly if the page has room (m < 2d)
         if (currPage.m < 2*d) {
             bool dummyFound = false;
             int pos = searchInPage(currPage, insEntry.key, dummyFound);
 
-            // Robimy miejsce na wpis i przesuwamy prawe odsylacze razem z wpisami.
+            // Make room for the entry and move the child links on its right.
             for (int i = currPage.m; i > pos; i--) {
                 currPage.entries[i] = currPage.entries[i - 1];
                 currPage.children[i + 1] = currPage.children[i];
@@ -499,22 +499,22 @@ bool BTree::insert(const DataRecord& rec, IOStats& stats) {
             return true;
         }
  
-        // OVERFLOW (m == 2d) -> KOMPENSACJA z sasiednim bratem
+        // Overflow (m == 2d): try redistribution with a sibling
         if (tryInsertCompensation(currPageId, currPage, insEntry, insRightChild, stats)) {
             header.keyCount++;
             writeHeader();
             return true;
         }
 
-        // Kompensacja niemozliwa -> Podzial strony (split)
-        // Na dysku wezel ma najwyzej 2d wpisow. Dodatkowy wpis miesci sie chwilowo w tablicy roboczej.
+        // Redistribution failed: split the page
+        // A node holds at most 2d entries on disk. Keep the extra entry in a temporary array.
         std::vector<IndexEntry> overEntries(2 * d + 1);
         std::vector<int> overChildren(2 * d + 2);
 
         bool dummyFound = false;
         int insPos = searchInPage(currPage, insEntry.key, dummyFound);
 
-        // wszystko umieszcza sie w jednej tablicy
+        // Put all entries into one temporary array
         for (int i = 0; i < insPos; i++) {
             overEntries[i] = currPage.entries[i];
             overChildren[i] = currPage.children[i];
@@ -527,11 +527,11 @@ bool BTree::insert(const DataRecord& rec, IOStats& stats) {
             overChildren[i + 2] = currPage.children[i + 1];
         }
 
-        // Srodkowy klucz (indeks d) wedruje do rodzica
+        // The middle entry (index d) goes to the parent
         int mid = d;
         IndexEntry midEntry = overEntries[mid];
 
-        // Lewa polowa zostaje na currPage
+        // Keep the left half on currPage
         currPage.m = d;
         for (int i = 0; i < d; i++) {
             currPage.entries[i] = overEntries[i];
@@ -539,7 +539,7 @@ bool BTree::insert(const DataRecord& rec, IOStats& stats) {
         }
         currPage.children[d] = overChildren[d];
 
-        // Prawa polowa trafia na nowa strone
+        // Put the right half on a new page
         BTreePage newPage;
         newPage.m = d;
         newPage.isLeaf = currPage.isLeaf;
@@ -552,11 +552,11 @@ bool BTree::insert(const DataRecord& rec, IOStats& stats) {
 
         int newPageId = allocatePage(newPage, stats);
 
-        // Aktualizujemy rodzica przeniesionych dzieci (jesli to nie lisc)
+        // Update parent links for moved children if this is an internal node
         updateChildrenParent(currPage, currPageId, 0, currPage.m, stats);
         updateChildrenParent(newPage, newPageId, 0, newPage.m, stats);
 
-        // Jesli podzielony zostal korzen, tworzymy nowy korzen (wysokosc drzewa rosnie o 1)
+        // If the old root split, create a new root and increase the height by one
         if (currPage.parent == -1) {
             BTreePage newRoot;
             newRoot.m = 1;
@@ -573,7 +573,7 @@ bool BTree::insert(const DataRecord& rec, IOStats& stats) {
             storePage(currPageId, currPage, stats);
             storePage(newPageId, newPage, stats);
 
-            // Od tej chwili search() zacznie od nowego korzenia.
+            // Future searches start at the new root.
             header.rootPage = newRootId;
             header.height++;
             header.keyCount++;
@@ -581,7 +581,7 @@ bool BTree::insert(const DataRecord& rec, IOStats& stats) {
             return true;
         }
 
-        // Zapisujemy currPage i przechodzimy do rodzica
+        // Store currPage and move up to its parent
         storePage(currPageId, currPage, stats);
         currPageId = currPage.parent;
         insEntry = midEntry;
@@ -589,7 +589,7 @@ bool BTree::insert(const DataRecord& rec, IOStats& stats) {
     }
 }
 
-// Wyszukuje adres po kluczu i zmienia a, b, c w pliku danych
+// Finds the address by key and updates a, b, and c in the data file.
 bool BTree::update(int key, int newA, int newB, int newC, IOStats& stats) {
     SearchResult res = search(key, stats);
     if (!res.found) {
@@ -599,7 +599,7 @@ bool BTree::update(int key, int newA, int newB, int newC, IOStats& stats) {
     return dataFile.updateRecord(res.address, rec, stats);
 }
 
-// Przy niedomiarze sprawdza bezposrednich sasiadow. Sasiad musi miec wiecej niz d wpisow, aby oddac miejsce przez separator.
+// Checks immediate siblings on underflow. A sibling needs more than d entries to share through the separator.
 bool BTree::tryDeleteCompensation(int currPageId, BTreePage& currPage, IOStats& stats) {
     if (currPage.parent == -1) return false;
 
@@ -617,7 +617,7 @@ bool BTree::tryDeleteCompensation(int currPageId, BTreePage& currPage, IOStats& 
     }
     if (idx == -1) return false;
 
-    // Szukamy brata, ktory ma wiecej niz d kluczy (moze oddac klucz)
+    // Look for a sibling with more than d keys
     int siblingId = -1;
     bool siblingIsLeft = false;
     BTreePage siblingPage;
@@ -640,10 +640,10 @@ bool BTree::tryDeleteCompensation(int currPageId, BTreePage& currPage, IOStats& 
     }
 
     if (siblingId == -1) {
-        return false; // Zaden brat nie ma nadmiarowych kluczy -> kompensacja niemozliwa
+        return false; // No sibling has a spare key, so redistribution is impossible
     }
 
-    // ustalenie przekazywanych parametrow dla redistributePages()
+    // Choose the pages and separator to pass to redistributePages()
     int sepIdx = siblingIsLeft ? idx - 1 : idx;
     BTreePage& leftTarget = siblingIsLeft ? siblingPage : currPage;
     BTreePage& rightTarget = siblingIsLeft ? currPage : siblingPage;
@@ -664,8 +664,8 @@ bool BTree::tryDeleteCompensation(int currPageId, BTreePage& currPage, IOStats& 
     return true;
 }
 
-// Laczy dwa wezly wraz z separatorem rodzica. Usuwa z rodzica separator i odsylacz do zwolnionej strony.
-// Zwraca przez nextParentId numer rodzica, ktory po scaleniu moze miec niedomiar.
+// Merges two nodes with the parent separator. Removes the separator and the freed page's child link from the parent.
+// Returns the parent page through nextParentId. The parent may now underflow.
 void BTree::mergeWithSibling(int currPageId, BTreePage& currPage, int& nextParentId, IOStats& stats) {
     int parentId = currPage.parent;
     BTreePage parentPage;
@@ -679,7 +679,7 @@ void BTree::mergeWithSibling(int currPageId, BTreePage& currPage, int& nextParen
         }
     }
 
-    // Wybieramy lewego brata jesli istnieje, w przeciwnym razie prawego
+    // Pick the left sibling if there is one, otherwise pick the right
     int leftId, rightId, sepIdx;
     BTreePage leftPage, rightPage;
 
@@ -698,7 +698,7 @@ void BTree::mergeWithSibling(int currPageId, BTreePage& currPage, int& nextParen
         fetchPage(rightId, rightPage, stats);
     }
 
-    // Przenosimy klucz rozdzielajacy z rodzica oraz cala zawartosc rightPage na koniec leftPage
+    // Append the parent separator and everything from rightPage to leftPage
     int oldLeftM = leftPage.m;
     leftPage.entries[oldLeftM] = parentPage.entries[sepIdx];
     for (int i = 0; i < rightPage.m; i++) {
@@ -708,7 +708,7 @@ void BTree::mergeWithSibling(int currPageId, BTreePage& currPage, int& nextParen
     leftPage.children[oldLeftM + 1 + rightPage.m] = rightPage.children[rightPage.m];
     leftPage.m = oldLeftM + 1 + rightPage.m;
 
-    // Usuwamy klucz sepIdx i wskaznik na rightId z rodzica
+    // Remove the separator at sepIdx and the link to rightId from the parent
     for (int i = sepIdx; i < parentPage.m - 1; i++) {
         parentPage.entries[i] = parentPage.entries[i + 1];
         parentPage.children[i + 1] = parentPage.children[i + 2];
@@ -718,43 +718,43 @@ void BTree::mergeWithSibling(int currPageId, BTreePage& currPage, int& nextParen
     storePage(leftId, leftPage, stats);
     storePage(parentId, parentPage, stats);
 
-    // Aktualizujemy parent u dzieci przeniesionych z rightPage
+    // Update parent links for children moved from rightPage
     updateChildrenParent(leftPage, leftId, oldLeftM + 1, leftPage.m, stats);
 
-    // Zwalniamy strone rightId do puli wolnych stron (ponowne wykorzystanie!)
+    // Return rightId to the free page list for reuse
     freePage(rightId, stats);
 
     nextParentId = parentId;
 }
 
-// Usuwa wpis indeksu i zwalnia miejsce rekordu. W wezle wewnetrznym zastepuje wpis poprzednikiem z lewego poddrzewa.
-// Niedomiar naprawia od liscia w gore. Jesli korzen opustoszeje, jego jedyne dziecko moze przejac role korzenia.
+// Removes the index entry and frees the data slot. In an internal node, replaces the entry with its predecessor.
+// Repairs underflow from the leaf upward. If the root becomes empty, its only child can take over.
 bool BTree::remove(int key, IOStats& stats) {
-    // Wyszukujemy klucz w drzewie
+    // Look up the key in the tree
     SearchResult res = search(key, stats);
     if (!res.found) {
-        return false; // nie znaleziono
+        return false; // Key not found
     }
 
-    // Zwalniamy adres usuwanego rekordu, nawet jesli jego wpis zastapimy poprzednikiem.
+    // Keep the address of the record to free, even if its entry is replaced by the predecessor.
     int deletedDataAddr = res.address;
     int currPageId = res.pageId;
     BTreePage currPage;
     fetchPage(currPageId, currPage, stats);
 
-    // Jesli klucz nie jest na lisciu, zastepujemy go najwiekszym kluczem z lewego poddrzewa
+    // For an internal key, use the largest key in the left subtree
     if (!currPage.isLeaf) {
         int leafId = currPage.children[res.index];
         BTreePage leafPage;
         fetchPage(leafId, leafPage, stats);
 
         while (!leafPage.isLeaf) {
-            // wybiera ostatnie pelne dziecko
+            // Follow the rightmost child
             leafId = leafPage.children[leafPage.m];
             fetchPage(leafId, leafPage, stats);
         }
 
-        // Zastepujemy usuwany wpis ostatnim wpisem z liscia i usuwamy go z liscia
+        // Replace the deleted entry with the leaf's last entry, then remove it from the leaf
         currPage.entries[res.index] = leafPage.entries[leafPage.m - 1];
         storePage(currPageId, currPage, stats);
 
@@ -765,7 +765,7 @@ bool BTree::remove(int key, IOStats& stats) {
         currPage = leafPage;
     }
     else {
-        // Klucz jest bezposrednio w lisciu - usuwamy go i przesuwamy pozostale w lewo
+        // The key is in a leaf: remove it and shift later entries left
         for (int i = res.index; i < currPage.m - 1; i++) {
             currPage.entries[i] = currPage.entries[i + 1];
         }
@@ -773,24 +773,24 @@ bool BTree::remove(int key, IOStats& stats) {
         storePage(currPageId, currPage, stats);
     }
 
-    // zwalniamy miejsce po rekordzie w pliku glownym
+    // Free the record's slot in the data file
     dataFile.removeRecord(deletedDataAddr, stats);
     header.keyCount--;
 
-    // naprawiamy drzewo od miejsca gdzie usunieto element
+    // Repair the tree from the page that lost an entry
     int d = header.d;
     while (true) {
         if (currPageId == header.rootPage) {
-            // jesli korzen stal sie pusty
+            // Check whether the root became empty
             if (currPage.m == 0) {
                 if (currPage.isLeaf) {
-                    // Drzewo stalo sie calkowicie puste
+                    // The tree is now empty
                     freePage(currPageId, stats);
                     header.rootPage = -1;
                     header.height = 0;
                 }
                 else {
-                    // korzen pusty a jedyne dziecko staje sie nowym korzeniem
+                    // The root is empty, so its only child becomes the new root
                     int newRootId = currPage.children[0];
                     BTreePage newRoot;
                     fetchPage(newRootId, newRoot, stats);
@@ -806,29 +806,29 @@ bool BTree::remove(int key, IOStats& stats) {
             return true;
         }
 
-        // Jesli strona ma co najmniej d kluczy nie ma niedomiaru
+        // At least d keys means this page has no underflow
         if (currPage.m >= d) {
             writeHeader();
             return true;
         }
 
-        // UNDERFLOW -> probujemy kompensacji z bratem
+        // Underflow: try redistribution with a sibling
         if (tryDeleteCompensation(currPageId, currPage, stats)) {
             writeHeader();
             return true;
         }
 
-        // Kompensacja niemozliwa -> merge
+        // Redistribution failed: merge the pages
         int nextParentId = -1;
         mergeWithSibling(currPageId, currPage, nextParentId, stats);
 
-        // Przechodzimy do rodzica
+        // Move up to the parent
         currPageId = nextParentId;
         fetchPage(currPageId, currPage, stats);
     }
 }
 
-// Odwiedza na przemian dzieci i wpisy. Pobiera pelne rekordy po adresach, dzieki czemu klucze wychodza rosnaco.
+// Visits children and entries in order. Reads full records by address to print them in ascending key order.
 void BTree::traverseInOrderRec(int pageId, IOStats& stats) {
     if (pageId == -1) return;
 
@@ -841,7 +841,7 @@ void BTree::traverseInOrderRec(int pageId, IOStats& stats) {
         }
         DataRecord rec;
         if (dataFile.readRecord(page.entries[i].address, rec, stats)) {
-            // szerokosc 5 znakow dla nastepnej wartosci (rec.key)
+            // Use a width of five characters for the next value (rec.key)
             std::cout << "  Klucz: " << std::setw(5) << rec.key
                 << " | Dane: (" << rec.a << ", " << rec.b << ", " << rec.c << ")"
                 << " | Adres w pliku danych: @" << page.entries[i].address << "\n";
@@ -853,7 +853,7 @@ void BTree::traverseInOrderRec(int pageId, IOStats& stats) {
     }
 }
 
-// Sprawdza, czy indeks jest pusty, a nastepnie uruchamia uporzadkowany przeglad od korzenia.
+// Checks for an empty index, then starts the in-order traversal at the root.
 void BTree::printAllSorted(IOStats& stats) {
     std::cout << "\n--- PRZEGLADANIE PLIKU WG ROSNACEJ WARTOSCI KLUCZA ---\n";
     if (header.rootPage == -1) {
@@ -863,9 +863,9 @@ void BTree::printAllSorted(IOStats& stats) {
     traverseInOrderRec(header.rootPage, stats);
 }
 
-// Pobiera strone do podgladu z RAM albo z pliku, bez aktualizacji LRU i licznikow komendy.
+// Gets a page for display from RAM or the file without changing LRU or command counters.
 void BTree::peekPage(int pageId, BTreePage& outPage) {
-    // Sprawdzamy najpierw w buforze (bez zmiany LRU i bez zliczania I/O)
+    // Check the buffer first without changing LRU or counting I/O
     for (int i = 0; i < bufferCap; i++) {
         if (buffer[i].pageId == pageId) {
             outPage = buffer[i].page;
@@ -880,7 +880,7 @@ void BTree::peekPage(int pageId, BTreePage& outPage) {
     if (!file) file.clear();
 }
 
-// Wypisuje wezel oraz jego dzieci rekurencyjnie. Wciecie pokazuje poziom drzewa.
+// Prints the node and its children recursively. Indentation shows the tree level.
 void BTree::printSubtree(int pageId, int level) {
     if (pageId == -1) return;
 
@@ -907,7 +907,7 @@ void BTree::printSubtree(int pageId, int level) {
     }
 }
 
-// Pokazuje metadane indeksu, strukture drzewa i liste wolnych stron, jesli jest wyswietlana.
+// Shows index metadata, the tree structure, and the free page list when present.
 void BTree::printTree() {
     std::cout << "\n--- STRUKTURA B-DRZEWA (" << filename << ") ---\n";
     std::cout << "Rzad d=" << header.d
@@ -924,7 +924,7 @@ void BTree::printTree() {
 
     printSubtree(header.rootPage, 0);
 
-    // Wypisanie listy wolnych stron (jesli istnieja)
+    // Print the free page list if there are any free pages
     if (header.freeListHead != -1) {
         std::cout << "Pula wolnych stron (do ponownego uzycia): ";
         int f = header.freeListHead;

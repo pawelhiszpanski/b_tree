@@ -7,32 +7,32 @@
 #include <vector>
 #include <fstream>
 
-// Naglowek pliku indeksu B-drzewa (zapisywany na poczatku pliku)
+// B-tree index header stored at the start of the file
 // INDEX.BIN
 struct BTreeHeader {
-    int rootPage;       // Numer strony korzenia (-1 oznacza puste drzewo)
-    int height;         // Aktualna wysokosc B-drzewa (0 dla pustego drzewa)
-    int d;              // Rzad B-drzewa (min. d kluczy, max. 2*d kluczy na stronie)
-    int totalPages;     // Calkowita liczba stron zaalokowanych w pliku indeksu
-    int freeListHead;   // Poczatek listy wolnych stron zwolnionych przy laczeniu (-1 = brak)
-    int keyCount;       // Liczba kluczy przechowywanych w drzewie
+    int rootPage;       // Root page number (-1 means the tree is empty)
+    int height;         // Current tree height (0 for an empty tree)
+    int d;              // B-tree order (min. d keys, max. 2*d keys per node)
+    int totalPages;     // Total number of allocated index pages
+    int freeListHead;   // Head of the free page list (-1 if empty)
+    int keyCount;       // Number of keys in the tree
 
-    // Tworzy naglowek pustego indeksu dla podanego rzedu drzewa.
+    // Creates the header for an empty index with the given tree order.
     BTreeHeader(int order = DEFAULT_D)
         : rootPage(-1), height(0), d(order), totalPages(0), freeListHead(-1), keyCount(0) {
     }
 };
 
-// Pojedynczy wezel B-drzewa
+// One B-tree node
 struct BTreePage {
-    int m;                              // Aktualna liczba rekordow (kluczy) na stronie
-    int parent;                         // Wskaznik na strone rodzica (-1 = brak / korzen)
-    bool isLeaf;                        // Czy strona jest lisciem
-    int nextFree;                       // Jesli strona jest wolna: wskaznik na kolejna wolna strone
-    IndexEntry entries[2 * MAX_D];      // Tablica par (klucz, adres w pliku glownym)
-    int children[2 * MAX_D + 1];        // Tablica wskaznikow na strony potomne (-1 = NIL)
+    int m;                              // Number of keys currently on this page
+    int parent;                         // Parent page number (-1 for the root)
+    bool isLeaf;                        // Whether this node is a leaf
+    int nextFree;                       // Next free page when this page is free
+    IndexEntry entries[2 * MAX_D];      // Array of (key, data file address) pairs
+    int children[2 * MAX_D + 1];        // Child page numbers (-1 means no child)
 
-    // Tworzy pusty lisc. Wartosc -1 oznacza brak rodzica i dzieci.
+    // Creates an empty leaf. A value of -1 means no parent or child.
     BTreePage() : m(0), parent(-1), isLeaf(true), nextFree(-1) {
         for (int i = 0; i < 2 * MAX_D + 1; i++) {
             children[i] = -1;
@@ -40,132 +40,132 @@ struct BTreePage {
     }
 };
 
-// Pojedyncza ramka bufora RAM dla stron B-drzewa
+// One RAM buffer frame for a B-tree page
 struct BTreeBufferFrame {
     int pageId;
     BTreePage page;
     bool dirty;
     long long lastUsed;
 
-    // Inicjuje pusta ramke w buforze indeksu.
+    // Starts with an empty index buffer frame.
     BTreeBufferFrame() : pageId(-1), dirty(false), lastUsed(0) {}
 };
 
-// Wynik wyszukiwania klucza w B-drzewie
+// Result of a B-tree key lookup
 struct SearchResult {
-    bool found;         // Czy klucz zostal znaleziony
-    int pageId;         // Numer strony, na ktorej znaleziono klucz (lub liscia, gdzie zakonczono szukanie)
-    int index;          // Indeks klucza na stronie (lub pozycja wstawienia)
-    int address;        // Adres rekordu w pliku glownym (jesli found == true)
+    bool found;         // Whether the key was found
+    int pageId;         // Page containing the key, or the leaf where the search ended
+    int index;          // Key position on the page, or the insertion position
+    int address;        // Record address in the data file if found is true
 
-    // Inicjuje wynik wyszukiwania bez trafienia i bez adresu danych.
+    // Starts with no match and no data address.
     SearchResult() : found(false), pageId(-1), index(0), address(-1) {}
 };
 
-// Klasa implementujaca B-drzewo na dysku z buforowaniem stron i ponownym uzyciem wolnych stron
+// Disk-backed B-tree with page buffering and reuse of free pages
 class BTree {
 private:
     std::string filename;
     std::fstream file;
     BTreeHeader header;
-    DataFile& dataFile; // glowny plik z danymi
+    DataFile& dataFile; // Main data file
 
     std::vector<BTreeBufferFrame> buffer;
     int bufferCap;
     long long accessCounter;
 
-    // Operacje  na pliku i buforze
+    // File and buffer operations
     void writeHeader();
     void readHeader();
     void readPageFromDisk(int pageId, BTreePage& outPage, IOStats& stats);
     void writePageToDisk(int pageId, const BTreePage& page, IOStats& stats);
     int selectVictimFrame(IOStats& stats);
 
-    // Pobiera strone przez bufor RAM (do odczytu)
+    // Fetches a page through the RAM buffer
     void fetchPage(int pageId, BTreePage& outPage, IOStats& stats);
 
-    // Zapisuje zmodyfikowana strone do bufora RAM (oznacza jako dirty)
+    // Stores a modified page in the RAM buffer and marks it dirty
     void storePage(int pageId, const BTreePage& page, IOStats& stats);
 
-    // Alokuje nowa strone (najpierw sprawdza liste wolnych stron freeListHead!)
+    // Allocates a page, checking freeListHead first
     int allocatePage(const BTreePage& initialPage, IOStats& stats);
 
-    // Zwalnia strone i dopisuje ja na liste wolnych stron do ponownego uzycia
+    // Frees a page and adds it to the free list for reuse
     void freePage(int pageId, IOStats& stats);
 
-    // --- Pomocnicze operacje algorytmu B-drzewa ---
-    // Wyszukiwanie binarne (bisekcja) na pojedynczej stronie
+    // --- B-tree helpers ---
+    // Binary search within one page
     int searchInPage(const BTreePage& page, int key, bool& found) const;
 
-    // Aktualizuje pole parent w dzieciach strony (po przeniesieniu dzieci miedzy wezlami)
+    // Updates the parent field of children moved between nodes
     void updateChildrenParent(const BTreePage& page, int pageId, int fromIdx, int toIdx, IOStats& stats);
 
-    // Kompensacja przy wstawianiu (przepe³nienie)
+    // Redistribution on insertion (overflow)
     bool tryInsertCompensation(int currPageId, BTreePage& currPage,
         const IndexEntry& newEntry, int newRightChild,
         IOStats& stats);
 
-    // Kompensacja przy usuwaniu (niedomiar)
+    // Redistribution on deletion (underflow)
     bool tryDeleteCompensation(int currPageId, BTreePage& currPage, IOStats& stats);
 
-    // Laczenie stron (merge) przy usuwaniu, gdy kompensacja jest niemozliwa
+    // Merges pages on deletion when redistribution fails
     void mergeWithSibling(int currPageId, BTreePage& currPage, int& nextParentId, IOStats& stats);
 
-    // Rekurencyjne przechodzenie drzewa w kolejnosci rosnacej kluczy (in-order)
+    // Recursively traverses the tree in ascending key order
     void traverseInOrderRec(int pageId, IOStats& stats);
 
-    // Pomocnicze wczytywanie strony do celow diagnostycznych (nie zlicza I/O!)
+    // Reads a page for diagnostics without counting I/O
     void peekPage(int pageId, BTreePage& outPage);
 
-    // Rekurencyjne wyswietlanie struktury B-drzewa
+    // Prints the tree structure recursively
     void printSubtree(int pageId, int level);
 
 public:
     BTree(const std::string& indexPath, DataFile& df, int order = DEFAULT_D, int bufCapacity = DEFAULT_IDX_BUF);
     ~BTree();
 
-    // Tworzy nowe puste drzewo lub otwiera istniejace
+    // Creates an empty tree or opens an existing one
     void openOrCreate(bool createNew, int order = DEFAULT_D);
 
-    // Wyszukuje klucz w B-drzewie (algorytm ze slajdu 8)
+    // Searches for a key in the B-tree (algorithm from slide 8)
     SearchResult search(int key, IOStats& stats);
 
-    // Odczytuje pelny rekord danych dla zadanego klucza
+    // Reads the full data record for the given key
     bool readRecord(int key, DataRecord& outRec, IOStats& stats);
 
-    // Wstawia nowy rekord (algorytm ze slajdow 9-12: kompensacja, a potem split)
-    // Zwraca false, jesli klucz juz istnieje
+    // Inserts a record (slides 9-12: try redistribution, then split)
+    // Returns false if the key already exists
     bool insert(const DataRecord& rec, IOStats& stats);
 
-    // Aktualizuje dane rekordu (a, b, c) dla istniejacego klucza
+    // Updates a, b, and c for an existing key
     bool update(int key, int newA, int newB, int newC, IOStats& stats);
 
-    // Usuwa rekord o podanym kluczu (algorytm ze slajdow 13-14: kompensacja, a potem merge)
+    // Deletes a record (slides 13-14: try redistribution, then merge)
     bool remove(int key, IOStats& stats);
 
-    // Przeglada cala zawartosc pliku zgodnie z kolejnoscia wartosci klucza
+    // Lists all records in key order
     void printAllSorted(IOStats& stats);
 
-    // Wyswietla czytelna dla czlowieka strukture B-drzewa (nie wlicza I/O)
+    // Prints the tree structure without counting I/O
     void printTree();
 
-    // Zrzuca wszystkie zmodyfikowane strony bufora na dysk
+    // Flushes all modified buffer pages to disk
     void flushAll(IOStats& stats);
 
     void clearBuffer();
 
-    // Gettery do statystyk i eksperymentow
-    // Zwraca rzad d, od ktorego zalezy pojemnosc wezla.
+    // Getters for statistics and experiments
+    // Returns the order d, which sets the node capacity.
     int getOrder() const { return header.d; }
-    // Zwraca liczbe poziomow drzewa.
+    // Returns the number of levels in the tree.
     int getHeight() const { return header.height; }
-    // Zwraca liczbe wpisow w calym drzewie.
+    // Returns the total number of entries in the tree.
     int getKeyCount() const { return header.keyCount; }
-    // Zwraca liczbe przydzielonych stron indeksu, takze wolnych.
+    // Returns the number of allocated index pages, including free pages.
     int getTotalPages() const { return header.totalPages; }
-    // Zwraca pierwsza wolna strone indeksu albo -1.
+    // Returns the first free index page, or -1.
     int getFreeListHead() const { return header.freeListHead; }
-    // Zwraca liczbe ramek w buforze indeksu.
+    // Returns the number of frames in the index buffer.
     int getBufferCapacity() const { return bufferCap; }
     void setBufferCapacity(int newCap, IOStats& stats);
 };

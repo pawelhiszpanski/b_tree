@@ -11,8 +11,8 @@
 
 #define CREATE_NEW_FILES true
 
-// Pomocnicza funkcja wypisujaca statystyki I/O po pojedynczej operacji
-// Wypisuje transfery stron wykonane w trakcie jednej komendy, osobno dla indeksu i danych.
+// Helper that prints I/O statistics for one command
+// Shows page transfers separately for the index and data files.
 void printIOStats(const IOStats& stats) {
     std::cout << "[I/O] Indeks: odczyty=" << stats.indexReads
         << ", zapisy=" << stats.indexWrites
@@ -21,30 +21,30 @@ void printIOStats(const IOStats& stats) {
         << " | RAZEM: " << stats.totalIO() << " stron\n";
 }
 
-// Wyswietla pelna zawartosc obu plikow (indeksu i danych)
-// Pokazuje drzewo i fizyczny uklad danych bez zmiany zawartosci bazy.
+// Displays the contents of both files
+// Shows the tree and the physical data layout without modifying the database.
 void showStructure(BTree& btree, DataFile& dataFile) {
     btree.printTree();
     dataFile.printContents();
 }
 
-// Wykonuje pojedyncza komende tekstowa (uzywane zarowno w trybie interaktywnym, jak i z pliku)
-// Rozpoznaje polecenie i jego argumenty, wywoluje odpowiednia operacje oraz pokazuje wynik. Q zwraca false.
+// Runs one text command from the console or a file
+// Parses the command and its arguments, runs the operation, and prints the result. Q returns false.
 bool executeCommand(const std::string& line, BTree& btree, DataFile& dataFile, bool& autoView) {
     std::istringstream iss(line);
     std::string cmd;
     if (!(iss >> cmd)) {
-        return true; // Pusta linia
+        return true; // Empty line
     }
 
-    // Ignorujemy komentarze w pliku testowym
+    // Ignore comments in the test file
     if (cmd[0] == '#' || (cmd.size() >= 2 && cmd[0] == '/' && cmd[1] == '/')) {
         return true;
     }
 
-    // Zamiana pierwszej litery na wielka dla wygody uzytkownika
+    // Convert the command letter to uppercase
     char op = static_cast<char>(toupper(static_cast<unsigned char>(cmd[0])));
-    // Swieze liczniki dla biezacego polecenia. Zawartosc buforow pozostaje w RAM.
+    // Start fresh counters for this command while keeping the buffers in RAM.
     IOStats stats;
 
     if (op == 'I') {
@@ -144,7 +144,7 @@ bool executeCommand(const std::string& line, BTree& btree, DataFile& dataFile, b
         }
         int inserted = 0;
         int attempts = 0;
-        // Generujemy N losowych rekordow o unikalnych kluczach z zakresu [1, N*10]
+        // Generate N records with distinct random keys in [1, N*10]
         int maxKey = n * 10 + 100;
         while (inserted < n && attempts < n * 20) {
             attempts++;
@@ -177,7 +177,7 @@ bool executeCommand(const std::string& line, BTree& btree, DataFile& dataFile, b
         int lineNo = 0;
         while (std::getline(testFile, fileLine)) {
             lineNo++;
-            // Pomijamy puste linie i komentarze przy wypisywaniu
+            // Skip empty lines and comments when printing commands
             std::istringstream check(fileLine);
             std::string firstWord;
             if (!(check >> firstWord)) continue;
@@ -215,7 +215,7 @@ bool executeCommand(const std::string& line, BTree& btree, DataFile& dataFile, b
 
     }
     else if (op == 'Q') {
-        return false; // Zakonczenie programu
+        return false; // End the program
     }
     else {
         std::cout << "Nieznana komenda: " << cmd << "\n";
@@ -224,7 +224,7 @@ bool executeCommand(const std::string& line, BTree& btree, DataFile& dataFile, b
     return true;
 }
 
-// Wypisuje dostepne polecenia z kolejnoscia argumentow.
+// Lists the available commands and their argument order.
 void printHelp() {
     std::cout << "\n==================== MENU KOMEND (B-DRZEWO) ====================\n"
         << "  I <k> <a> <b> <c>  - Wstaw rekord o kluczu k i polach (a,b,c)\n"
@@ -242,7 +242,7 @@ void printHelp() {
         << "================================================================\n";
 }
 
-// Ustawia parametry, uruchamia baze i czyta polecenia z pliku lub konsoli. Przed wyjsciem oproznia bufory.
+// Sets parameters, opens the database, and reads commands from a file or the console. Flushes the buffers before exiting.
 int main(int argc, char* argv[]) {
     srand(static_cast<unsigned int>(time(NULL)));
 
@@ -251,7 +251,7 @@ int main(int argc, char* argv[]) {
     bool autoView = false;
     std::string initialTestFile = "";
 
-    // Prosta obsluga opcjonalnych argumentow wiersza polecen (przydatne do skryptow eksperymentalnych)
+    // Parse optional command-line arguments for experiment scripts
     for (int i = 1; i < argc; i++) {
         std::string arg = argv[i];
         if (arg == "--d" && i + 1 < argc) {
@@ -268,14 +268,14 @@ int main(int argc, char* argv[]) {
     DataFile dataFile("dane.bin", DEFAULT_DATA_BUF);
     BTree btree("indeks.bin", dataFile, d, idxBuf);
 
-    // Przy starcie otwieramy obie czesci bazy zgodnie z CREATE_NEW_FILES.
+    // Open both database files according to CREATE_NEW_FILES.
     dataFile.openOrCreate(CREATE_NEW_FILES);
     btree.openOrCreate(CREATE_NEW_FILES, d);
 
     std::cout << "B-drzewo | Rzad d=" << btree.getOrder()
         << " | Rozmiar strony danych=" << DATA_PAGE_SIZE << " rekordow\n";
 
-    // Jesli podano plik testowy jako argument, wykonujemy go od razu
+    // If a test file was passed in, run it immediately
     if (!initialTestFile.empty()) {
         executeCommand("F " + initialTestFile, btree, dataFile, autoView);
         IOStats flushStats;
@@ -292,7 +292,7 @@ int main(int argc, char* argv[]) {
         if (!std::getline(std::cin, line)) {
             break;
         }
-        // Obsluga komendy H (pomoc)
+        // Handle H (help)
         std::istringstream iss(line);
         std::string first;
         if (iss >> first && (first == "H" || first == "h")) {
